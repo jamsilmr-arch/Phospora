@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const C = window.PhosporaCore;
-  const APP_VERSION = 'v1';
+  const APP_VERSION = 'v2';
   const $ = id => document.getElementById(id);
   const SCENE_LABEL = { portrait: '인물', landscape: '풍경', food: '음식·사물', architecture: '건축·거리', etc: '기타' };
   const DETAIL_UI = [
@@ -16,9 +16,13 @@
     crop: { x: 0.07, y: 0.09, w: 0.86, h: 0.76 }, preset: 'warm', intensity: 60,
     detail: Object.assign({}, C.DETAIL_DEFAULTS), hsl: {}, hslSector: 'blue',
     anamorphic: false, horizonFix: true, rotate: 0, keystone: 0, format: 'jpg',
+    toneDir: 'warm', recommendedPreset: null, reference: null, referenceName: '',
     comparing: false, saved: false, showAll: false,
   };
   C.HUE_SECTORS.forEach(s => state.hsl[s.id] = { sat: 0, light: 0 });
+  // approved sample defaults for mood sliders
+  state.detail.subjectEmphasis = 40; state.detail.softness = 25;
+  state.detail.sky = 35; state.detail.lightBoost = 20;
 
   /* ---------- helpers ---------- */
   function notice(msg) { const n = $('notice'); if (!msg) { n.hidden = true; return; } n.textContent = msg; n.hidden = false; }
@@ -34,13 +38,44 @@
     return { x: c.x + (c.w - w) / 2, y: c.y + (c.h - h) / 2, w, h, shrink };
   }
   function colorParams() {
+    const a = state.analysis;
+    const detail = Object.assign({}, state.detail);
+    if (state.mainScene !== 'landscape') detail.sky = 0; // sky slider only in landscape
+    let subject = null;
+    if (a) {
+      const s = a.subject;
+      subject = { cx: s.cx, cy: s.cy,
+        rx: Math.max(0.16, (s.x1 - s.x0) / 2 + 0.1), ry: Math.max(0.16, (s.y1 - s.y0) / 2 + 0.1) };
+    }
     return {
       preset: state.comparing ? 'original' : state.preset,
-      intensity: state.intensity, detail: state.detail, hsl: state.hsl,
-      exposureStats: state.analysis ? state.analysis.exposure : null,
+      intensity: state.intensity, detail: state.comparing ? Object.assign({}, C.DETAIL_DEFAULTS) : detail,
+      hsl: state.comparing ? {} : state.hsl,
+      exposureStats: a ? a.exposure : null,
       anamorphic: state.anamorphic && !state.comparing,
-      light: state.analysis ? state.analysis.light : null,
+      light: a ? a.light : null,
+      toneDir: state.comparing ? 'neutral' : state.toneDir,
+      sceneTemp: state.comparing ? 0 : C.sceneTempOffset(a, state.mainScene),
+      subject, bgColor: a ? a.bgColor : null, skinColor: a ? a.skinColor : null,
+      reference: state.comparing ? null : state.reference,
     };
+  }
+  function renderHistogram() {
+    const wrap = $('histogram'); if (!wrap || !state.analysis) return;
+    const hist = state.analysis.histogram;
+    wrap.innerHTML = '';
+    hist.bins.forEach((v, i) => {
+      const bar = document.createElement('div');
+      bar.className = 'bar' + (i === 31 && hist.clipHigh > 0.003 ? ' hot' : i === 0 && hist.clipLow > 0.01 ? ' cold' : '');
+      bar.style.height = Math.max(6, Math.round(v * 100)) + '%';
+      wrap.appendChild(bar);
+    });
+    const hi = hist.clipHigh * 100, lo = hist.clipLow * 100;
+    let msg;
+    if (hi >= 0.5) msg = '밝은 영역 ' + hi.toFixed(1) + '%가 날아가 있어요. 노출을 조금 낮추면 하늘 디테일이 살아납니다.';
+    else if (lo >= 2) msg = '어두운 영역 ' + lo.toFixed(1) + '%가 뭉개져 있어요. 어두운 부분을 올리면 디테일이 살아납니다.';
+    else msg = '밝은 영역과 어두운 영역 모두 날아간 부분이 거의 없습니다.';
+    $('histNote').textContent = msg;
   }
   // draw source bitmap into ctx covering (dw,dh) with rotation+keystone, source crop offset in px
   function drawTransformed(ctx, dw, dh, srcCropPx) {
@@ -81,6 +116,7 @@
     if (!state.comparing) {
       const img = ctx.getImageData(0, 0, dw, dh);
       C.applyColor(img.data, dw, dh, colorParams(), 0, 0, dw, dh);
+      C.soften(img.data, dw, dh, state.detail.softness);
       C.sharpen(img.data, dw, dh, 0.25 + state.detail.sharpness / 50 * 0.6);
       ctx.putImageData(img, 0, 0);
     }
@@ -157,7 +193,7 @@
         state.auxScenes = state.auxScenes.filter(s => s !== id);
         if (state.mainScene !== 'etc') state.auxScenes = [state.mainScene, ...state.auxScenes].slice(0, 2);
         state.mainScene = id;
-        renderSceneChips(); regenerateCandidates(false); markUnsaved();
+        renderSceneChips(); updateSkyRow(); updatePresetRecommendation(); regenerateCandidates(false); markUnsaved();
       });
       wrap.appendChild(b);
     }
@@ -181,10 +217,21 @@
     for (const [id, p] of Object.entries(C.PRESETS)) {
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'chip' + (state.preset === id ? ' on' : '');
-      b.textContent = p.label;
+      b.dataset.preset = id;
+      b.innerHTML = p.label + (state.recommendedPreset === id ? '<span class="rec">추천</span>' : '');
       b.addEventListener('click', () => { state.preset = id; renderPresetChips(); renderPreview(); markUnsaved(); });
       wrap.appendChild(b);
     }
+  }
+  function updatePresetRecommendation() {
+    if (!state.analysis) return;
+    const rec = C.recommendPreset(state.analysis, state.mainScene);
+    state.recommendedPreset = rec.id;
+    $('presetRecNote').textContent = '추천 · ' + rec.reason;
+    renderPresetChips();
+  }
+  function updateSkyRow() {
+    $('skyRow').hidden = state.mainScene !== 'landscape';
   }
   function renderHslChips() {
     const wrap = $('hslChips'); wrap.innerHTML = '';
@@ -305,7 +352,8 @@
     $('emptyState').hidden = true;
     $('editor').hidden = false;
     $('reselectBtn').hidden = false;
-    renderSceneChips(); renderRatioChips(); renderPresetChips(); renderHslChips();
+    renderSceneChips(); renderRatioChips(); renderHslChips();
+    updatePresetRecommendation(); updateSkyRow(); renderHistogram();
     renderPreview();
     regenerateCandidates(false);
     renderPreview();
@@ -373,7 +421,7 @@
       if (downscaled) notice('기기 한계로 장변 ' + Math.max(outW, outH) + 'px로 줄여 저장합니다. 원본 해상도 저장은 이 기기 캔버스 한계를 넘었습니다.');
       const out = document.createElement('canvas'); out.width = outW; out.height = outH;
       const octx = out.getContext('2d');
-      const stripH = 256, overlap = 2;
+      const stripH = 256, overlap = 3; // soften radius 2 + sharpen 1
       const sharpAmt = 0.25 + state.detail.sharpness / 50 * 0.6;
       for (let y0 = 0; y0 < outH; y0 += stripH) {
         const hh = Math.min(stripH, outH - y0);
@@ -386,6 +434,7 @@
         drawTransformed(sctx, outW, strip.height, { x: c.x * state.imgW, y: srcY, w: c.w * state.imgW, h: srcH });
         const img = sctx.getImageData(0, 0, outW, strip.height);
         C.applyColor(img.data, outW, strip.height, colorParams(), 0, y0 - padTop, outW, outH);
+        C.soften(img.data, outW, strip.height, state.detail.softness);
         C.sharpen(img.data, outW, strip.height, sharpAmt);
         sctx.putImageData(img, 0, 0);
         octx.drawImage(strip, 0, padTop, outW, hh, 0, y0, outW, hh);
@@ -459,18 +508,24 @@
       $('faceOut').textContent = e.target.value;
       renderPreviewDebounced(); markUnsaved();
     });
+    const hslWarnCheck = () => {
+      const cur = state.hsl[state.hslSector];
+      $('hslWarn').hidden = !(Math.abs(cur.sat) >= 45 || Math.abs(cur.light) >= 40);
+    };
     $('hslSat').addEventListener('input', e => {
       state.hsl[state.hslSector].sat = Number(e.target.value);
       $('hslSatOut').textContent = e.target.value;
-      renderPreviewDebounced(); markUnsaved();
+      hslWarnCheck(); renderPreviewDebounced(); markUnsaved();
     });
     $('hslLight').addEventListener('input', e => {
       state.hsl[state.hslSector].light = Number(e.target.value);
       $('hslLightOut').textContent = e.target.value;
-      renderPreviewDebounced(); markUnsaved();
+      hslWarnCheck(); renderPreviewDebounced(); markUnsaved();
     });
     $('detailReset').addEventListener('click', () => {
-      state.detail = Object.assign({}, C.DETAIL_DEFAULTS);
+      const mood = { subjectEmphasis: state.detail.subjectEmphasis, softness: state.detail.softness,
+        sky: state.detail.sky, lightBoost: state.detail.lightBoost };
+      state.detail = Object.assign({}, C.DETAIL_DEFAULTS, mood);
       C.HUE_SECTORS.forEach(s => state.hsl[s.id] = { sat: 0, light: 0 });
       buildDetailSliders();
       $('faceSlider').value = 0; $('faceOut').textContent = '0';
@@ -495,6 +550,54 @@
     compare.addEventListener('pointerup', cmpOff);
     compare.addEventListener('pointerleave', cmpOff);
     compare.addEventListener('pointercancel', cmpOff);
+    document.querySelectorAll('#toneRow .tone').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.toneDir = btn.dataset.tone;
+        document.querySelectorAll('#toneRow .tone').forEach(b => b.classList.toggle('on', b === btn));
+        renderPreview(); markUnsaved();
+      });
+    });
+    const moodWire = (sliderId, outId, key) => {
+      $(sliderId).addEventListener('input', e => {
+        state.detail[key] = Number(e.target.value);
+        $(outId).textContent = e.target.value;
+        renderPreviewDebounced(); markUnsaved();
+      });
+    };
+    moodWire('subjectSlider', 'subjectOut', 'subjectEmphasis');
+    moodWire('softSlider', 'softOut', 'softness');
+    moodWire('skySlider', 'skyOut', 'sky');
+    moodWire('lightSlider', 'lightOut', 'lightBoost');
+    const refInput = $('refInput');
+    $('refPickBtn').addEventListener('click', () => refInput.click());
+    refInput.addEventListener('change', async () => {
+      const file = refInput.files[0]; refInput.value = '';
+      if (!file) return;
+      try {
+        let bmp;
+        try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+        catch (e) { bmp = await createImageBitmap(file); }
+        const scale = 160 / Math.max(bmp.width, bmp.height);
+        const w = Math.max(8, Math.round(bmp.width * scale)), h = Math.max(8, Math.round(bmp.height * scale));
+        const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        const ctx = cv.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(bmp, 0, 0, w, h);
+        const img = ctx.getImageData(0, 0, w, h);
+        state.reference = Object.assign(C.analyzeReference(img.data, w, h), { strength: 0.65 });
+        state.referenceName = file.name;
+        $('refDesc').textContent = '"' + file.name + '" 색감을 따라 적용 중입니다. 강도는 자동으로 맞춰집니다.';
+        $('refClearBtn').hidden = false;
+        renderPreview(); markUnsaved();
+      } catch (e) {
+        notice('참고 사진을 열지 못했습니다. JPG·PNG·WebP 파일인지 확인해 주세요.');
+      }
+    });
+    $('refClearBtn').addEventListener('click', () => {
+      state.reference = null; state.referenceName = '';
+      $('refDesc').textContent = '마음에 드는 사진의 색감을 이 사진에 맞춰 적용합니다';
+      $('refClearBtn').hidden = true;
+      renderPreview(); markUnsaved();
+    });
     $('saveBtn').addEventListener('click', save);
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
     checkForUpdate();

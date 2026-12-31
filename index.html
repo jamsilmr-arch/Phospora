@@ -7,7 +7,7 @@
 <title>포스포라 Phospora — 구도·시네마틱 보정</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="styles.css?v=1">
+<link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
 <header class="head">
@@ -16,7 +16,7 @@
     <div class="sub">포스포라 · 구도 · 시네마틱 보정</div>
   </div>
   <div class="head-right">
-    <span class="ver" id="versionBadge">v1</span>
+    <span class="ver" id="versionBadge">v2</span>
     <button class="ghost-btn" id="reselectBtn" type="button" hidden>사진 다시 선택</button>
   </div>
 </header>
@@ -77,8 +77,55 @@
     <div class="slider-row"><label for="keystoneSlider">건물 기울기 바로잡기</label><input type="range" id="keystoneSlider" min="-50" max="50" step="1" value="0"><output id="keystoneOut">0</output></div>
 
     <h2 class="sec">시네마틱 보정</h2>
-    <div class="chips" id="presetChips" role="group" aria-label="보정 프리셋"></div>
+    <div class="chips preset-chips" id="presetChips" role="group" aria-label="보정 프리셋"></div>
+    <p class="fine" id="presetRecNote"></p>
     <div class="slider-row"><label for="intensitySlider">강도</label><input type="range" id="intensitySlider" min="0" max="100" step="1" value="60"><output id="intensityOut">60</output></div>
+
+    <h2 class="sec">톤 방향</h2>
+    <div class="tones" id="toneRow" role="group" aria-label="톤 방향">
+      <button class="tone on" type="button" data-tone="warm">웜톤<small>따뜻하게</small></button>
+      <button class="tone" type="button" data-tone="neutral">정톤<small>자연스럽게</small></button>
+      <button class="tone" type="button" data-tone="cool">쿨톤<small>차갑게</small></button>
+    </div>
+
+    <h2 class="sec">주제·분위기</h2>
+    <div class="card mood-card">
+      <div class="mood-row">
+        <div class="mood-lab"><span>주제 강조</span><output id="subjectOut">40</output></div>
+        <p class="mood-desc">주제 주변을 살짝 어둡고 차갑게, 주제는 따뜻하게</p>
+        <input type="range" id="subjectSlider" min="0" max="100" step="1" value="40">
+      </div>
+      <div class="mood-row">
+        <div class="mood-lab"><span>부드럽게</span><output id="softOut">25</output></div>
+        <p class="mood-desc">부분 대비를 낮춰 몽환적인 느낌으로</p>
+        <input type="range" id="softSlider" min="0" max="100" step="1" value="25">
+      </div>
+      <div class="mood-row" id="skyRow">
+        <div class="mood-lab"><span>하늘 또렷하게</span><output id="skyOut">35</output></div>
+        <p class="mood-desc">하늘만 골라 뿌연 느낌과 색을 정리 · 풍경에서만 표시</p>
+        <input type="range" id="skySlider" min="0" max="100" step="1" value="35">
+      </div>
+      <div class="mood-row">
+        <div class="mood-lab"><span>빛 영역 강조</span><output id="lightOut">20</output></div>
+        <p class="mood-desc">햇빛·광원 부분만 밝고 따뜻하게</p>
+        <input type="range" id="lightSlider" min="0" max="100" step="1" value="20">
+      </div>
+    </div>
+
+    <h2 class="sec">밝기 분포</h2>
+    <div class="card">
+      <div class="hist" id="histogram" aria-label="밝기 히스토그램"></div>
+      <p class="fine" id="histNote"></p>
+    </div>
+
+    <div class="ref-card">
+      <div>
+        <div class="ref-title">참고 사진 색감 따라 하기</div>
+        <div class="ref-desc" id="refDesc">마음에 드는 사진의 색감을 이 사진에 맞춰 적용합니다</div>
+      </div>
+      <button class="ref-btn" id="refPickBtn" type="button">사진 고르기</button>
+      <button class="ref-btn ghost" id="refClearBtn" type="button" hidden>해제</button>
+    </div>
 
     <div class="toggle-row">
       <div>
@@ -101,6 +148,7 @@
       <div class="chips" id="hslChips"></div>
       <div class="slider-row"><label for="hslSat">채도</label><input type="range" id="hslSat" min="-50" max="50" step="1" value="0"><output id="hslSatOut">0</output></div>
       <div class="slider-row"><label for="hslLight">밝기</label><input type="range" id="hslLight" min="-50" max="50" step="1" value="0"><output id="hslLightOut">0</output></div>
+      <p class="fine warn-text" id="hslWarn" hidden>색을 너무 세게 움직이면 계조가 깨질 수 있어, 내부 상한에서 멈춥니다.</p>
       <button class="ghost-btn wide" id="detailReset" type="button">세부 조정 초기화</button>
     </div>
 
@@ -115,10 +163,11 @@
   </section>
 </main>
 
-<footer class="foot">Phospora <span id="footVersion">v1</span> · 사진은 기기 안에서만 처리됩니다</footer>
+<footer class="foot">Phospora <span id="footVersion">v2</span> · 사진은 기기 안에서만 처리됩니다</footer>
+<input type="file" id="refInput" hidden accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
 <input type="file" id="fileInput" hidden
   accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp,.dng,.cr2,.cr3,.nef,.arw,.orf,.rw2,.heic,.heif">
-<script src="core.js?v=1"></script>
-<script src="app.js?v=1"></script>
+<script src="core.js?v=2"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

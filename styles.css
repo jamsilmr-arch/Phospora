@@ -100,3 +100,33 @@ input[type=range]{width:100%;accent-color:var(--red-bright);height:32px;margin:0
 .save{margin-top:12px}
 .foot{text-align:center;font-size:11px;color:var(--faint);margin-top:26px}
 @media (min-width:768px){ body{padding-left:24px;padding-right:24px} }
+.preset-chips{padding-top:8px}
+.chip{position:relative}
+.chip .rec{position:absolute;top:-8px;right:-4px;background:#2B2118;color:#fff;font-size:9px;
+  font-weight:900;border-radius:999px;padding:2px 7px;letter-spacing:.02em}
+.tones{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.tone{background:var(--card);border:1.5px solid var(--line);border-radius:11px;padding:10px 4px;
+  text-align:center;font-size:13px;font-weight:900;color:var(--muted);min-height:52px}
+.tone small{display:block;font-size:10px;font-weight:700;color:var(--faint);margin-top:2px}
+.tone.on{background:var(--red);border-color:var(--red);color:#fff}
+.tone.on small{color:#FFD9DE}
+.mood-card{margin-top:0}
+.mood-row{margin:12px 0}
+.mood-row:first-child{margin-top:2px}.mood-row:last-child{margin-bottom:2px}
+.mood-lab{display:flex;justify-content:space-between;font-size:13px;font-weight:800}
+.mood-lab output{color:var(--red);font-variant-numeric:tabular-nums}
+.mood-desc{font-size:11px;color:var(--faint);margin:2px 0 2px;line-height:1.45}
+.hist{display:flex;align-items:flex-end;gap:2px;height:52px;background:#2A2A2A;border-radius:9px;padding:8px 10px}
+.hist .bar{flex:1;background:#D8C9AE;border-radius:2px 2px 0 0;min-height:3px}
+.hist .bar.hot{background:var(--red-bright)}
+.hist .bar.cold{background:#7FA3B8}
+.ref-card{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--card);
+  border:1.5px dashed #D8BFA0;border-radius:13px;padding:13px 14px;margin-top:14px}
+.ref-title{font-size:13px;font-weight:900}
+.ref-desc{font-size:11.5px;color:var(--muted);margin-top:2px;line-height:1.5}
+.ref-btn{flex:none;background:#2B2118;color:#fff;border:0;font-size:12px;font-weight:900;
+  border-radius:999px;padding:10px 14px;min-height:42px}
+.ref-btn.ghost{background:var(--card);color:var(--ink);border:1.5px solid var(--line)}
+.warn-text{color:#9A5B00;font-weight:700}
+
+[hidden]{display:none!important}
