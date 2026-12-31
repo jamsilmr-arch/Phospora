@@ -1,0 +1,14 @@
+{
+  "name": "포스포라 Phospora",
+  "short_name": "포스포라",
+  "description": "사진 구도 추천과 시네마틱 보정",
+  "lang": "ko",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#FAF5EC",
+  "theme_color": "#FAF5EC",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

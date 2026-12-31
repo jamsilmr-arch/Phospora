@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FAF5EC">
+<title>포스포라 Phospora — 구도·시네마틱 보정</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css?v=1">
+</head>
+<body>
+<header class="head">
+  <div>
+    <div class="logo">PHOS<span>PORA</span></div>
+    <div class="sub">포스포라 · 구도 · 시네마틱 보정</div>
+  </div>
+  <div class="head-right">
+    <span class="ver" id="versionBadge">v1</span>
+    <button class="ghost-btn" id="reselectBtn" type="button" hidden>사진 다시 선택</button>
+  </div>
+</header>
+
+<main id="main">
+  <section id="emptyState" class="empty">
+    <div class="empty-mark">◐</div>
+    <h1>사진 한 장으로 구도와 영화 톤을</h1>
+    <p>구도 후보 7종을 채점해 추천하고, 영화 같은 색감으로 보정해 원본 해상도로 저장합니다.<br>사진은 기기 안에서만 처리되며 업로드되지 않습니다.</p>
+    <button class="primary-btn" id="pickBtn" type="button">사진 선택</button>
+    <button class="ghost-btn wide" id="sampleBtn" type="button">샘플 사진으로 시작</button>
+    <p class="fine">JPG · PNG · WebP 지원. RAW·HEIC는 변환 안내를 표시합니다.</p>
+  </section>
+
+  <div id="notice" class="notice" hidden></div>
+  <div id="updateStatus" class="notice update" hidden></div>
+
+  <section id="editor" hidden>
+    <div class="chips" id="sceneChips" role="group" aria-label="장면"></div>
+    <p class="detect-note" id="detectNote"></p>
+
+    <div class="preview" id="previewBox">
+      <div class="stage" id="stage">
+        <canvas id="previewCanvas"></canvas>
+        <div class="grid-overlay" id="gridOverlay"></div>
+        <div class="crop-box" id="cropBox">
+          <span class="handle h-tl" data-handle="tl"></span>
+          <span class="handle h-tr" data-handle="tr"></span>
+          <span class="handle h-bl" data-handle="bl"></span>
+          <span class="handle h-br" data-handle="br"></span>
+        </div>
+        <span class="badge badge-type" id="cropBadge"></span>
+        <span class="badge badge-score" id="scoreBadge"></span>
+      </div>
+      <div class="preview-meta">
+        <label class="switch-label"><input type="checkbox" id="horizonToggle" checked> 수평 자동 보정 <span id="tiltLabel"></span></label>
+        <button class="mini-btn" id="compareBtn" type="button">누르고 있는 동안 원본</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>추천 이유</h2>
+      <p id="reasonText"></p>
+    </div>
+
+    <h2 class="sec">추천 크롭 후보</h2>
+    <div class="cands" id="candRow"></div>
+    <button class="expand-btn" id="allCandBtn" type="button">모든 구도 보기 · 전체 ▾</button>
+    <div class="cands all" id="candAll" hidden></div>
+
+    <h2 class="sec">비율</h2>
+    <div class="ratio-row ratio-row-5" id="ratioRow1"></div>
+    <div class="ratio-row ratio-row-2" id="ratioRow2"></div>
+    <p class="fine" id="ratioNote">영화 비율은 검은 바가 아니라 실제 크롭으로 적용됩니다.</p>
+
+    <h2 class="sec">기울기 조정</h2>
+    <div class="slider-row"><label for="rotateSlider">회전 미세 조정</label><input type="range" id="rotateSlider" min="-8" max="8" step="0.1" value="0"><output id="rotateOut">0.0°</output></div>
+    <div class="slider-row"><label for="keystoneSlider">건물 기울기 바로잡기</label><input type="range" id="keystoneSlider" min="-50" max="50" step="1" value="0"><output id="keystoneOut">0</output></div>
+
+    <h2 class="sec">시네마틱 보정</h2>
+    <div class="chips" id="presetChips" role="group" aria-label="보정 프리셋"></div>
+    <div class="slider-row"><label for="intensitySlider">강도</label><input type="range" id="intensitySlider" min="0" max="100" step="1" value="60"><output id="intensityOut">60</output></div>
+
+    <div class="toggle-row">
+      <div>
+        <div class="toggle-title">영화 렌즈 효과</div>
+        <div class="toggle-desc">가로 빛줄기 · 타원형 빛망울. 비율과 별개로 켜고 끕니다.</div>
+        <div class="toggle-desc warn" id="flareNote" hidden>밝은 광원이 감지되지 않아 효과가 거의 없습니다.</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="anamorphicToggle"><span></span></label>
+    </div>
+
+    <button class="expand-btn fold" id="detailToggle" type="button" aria-expanded="false">
+      <span>세부 조정 · 노출 · 색온도 · 필름 입자</span><span id="detailChevron">▾</span>
+    </button>
+    <div id="detailPanel" hidden>
+      <div id="detailSliders"></div>
+      <h3 class="subsec">역광 얼굴 밝히기</h3>
+      <div class="slider-row"><label for="faceSlider">얼굴 밝기</label><input type="range" id="faceSlider" min="0" max="50" step="1" value="0"><output id="faceOut">0</output></div>
+      <p class="fine" id="faceNote"></p>
+      <h3 class="subsec">색상별 조정</h3>
+      <div class="chips" id="hslChips"></div>
+      <div class="slider-row"><label for="hslSat">채도</label><input type="range" id="hslSat" min="-50" max="50" step="1" value="0"><output id="hslSatOut">0</output></div>
+      <div class="slider-row"><label for="hslLight">밝기</label><input type="range" id="hslLight" min="-50" max="50" step="1" value="0"><output id="hslLightOut">0</output></div>
+      <button class="ghost-btn wide" id="detailReset" type="button">세부 조정 초기화</button>
+    </div>
+
+    <h2 class="sec">저장</h2>
+    <div class="chips" id="formatChips">
+      <button class="chip on" type="button" data-format="jpg">JPG · 품질 0.92</button>
+      <button class="chip" type="button" data-format="png">PNG</button>
+    </div>
+    <p class="fine" id="formatNote">EXIF·위치 정보는 저장본에 포함되지 않습니다.</p>
+    <button class="primary-btn save" id="saveBtn" type="button">원본 해상도로 저장</button>
+    <p class="fine center" id="saveStatus"></p>
+  </section>
+</main>
+
+<footer class="foot">Phospora <span id="footVersion">v1</span> · 사진은 기기 안에서만 처리됩니다</footer>
+<input type="file" id="fileInput" hidden
+  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp,.dng,.cr2,.cr3,.nef,.arw,.orf,.rw2,.heic,.heif">
+<script src="core.js?v=1"></script>
+<script src="app.js?v=1"></script>
+</body>
+</html>
