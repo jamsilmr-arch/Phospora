@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const C = window.PhosporaCore;
-  const APP_VERSION = 'v2';
+  const APP_VERSION = 'v3';
   const $ = id => document.getElementById(id);
   const SCENE_LABEL = { portrait: '인물', landscape: '풍경', food: '음식·사물', architecture: '건축·거리', etc: '기타' };
   const DETAIL_UI = [
