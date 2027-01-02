@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const C = window.PhosporaCore;
-  const APP_VERSION = 'v6';
+  const APP_VERSION = 'v7';
   const $ = id => document.getElementById(id);
   const SCENE_LABEL = { portrait: '인물', landscape: '풍경', food: '음식·사물', architecture: '건축·거리', etc: '기타' };
   const DETAIL_UI = [
@@ -137,8 +137,18 @@
       state.mainScene, state.auxScenes, { horizonFix: state.horizonFix, rotationShrink: shrink });
     const usable = state.candidates.filter(c => !c.excluded);
     let sel = keepSelection ? usable.find(c => c.id === state.selectedId) : null;
-    if (!sel) sel = usable[0] || state.candidates[0];
+    if (!sel) sel = usable[0];
     if (sel) selectCandidate(sel.id, true);
+    else {
+      // no usable candidate at this ratio: never promote an excluded crop.
+      // Anchor a safe crop on the subject and say so plainly.
+      state.selectedId = null;
+      state.crop = C.safeCrop(a, state.imgW / state.imgH, state.ratioId);
+      $('cropBadge').textContent = '원본 유지 권고';
+      $('scoreBadge').textContent = '구도 -점';
+      $('reasonText').textContent = '이 비율에서는 주제가 잘리는 후보뿐이라 추천하지 않습니다. 원본 비율이나 4:5를 권합니다.';
+      positionCropBox();
+    }
     renderCandidates();
   }
   function selectCandidate(id, applyCrop) {
@@ -177,7 +187,9 @@
   function renderCandidates() {
     const row = $('candRow'), all = $('candAll');
     row.innerHTML = ''; all.innerHTML = '';
-    C.recommended(state.candidates).forEach(c => row.appendChild(candCard(c)));
+    const recs = C.recommended(state.candidates);
+    if (!recs.length) row.textContent = '이 비율에서 추천할 구도가 없습니다. 원본 비율이나 4:5를 권합니다.';
+    recs.forEach(c => row.appendChild(candCard(c)));
     state.candidates.forEach(c => all.appendChild(candCard(c)));
     all.hidden = !state.showAll;
     $('allCandBtn').textContent = state.showAll ? '모든 구도 접기 ▴' : '모든 구도 보기 · ' + state.candidates.length + '종 전체 ▾';
@@ -324,15 +336,33 @@
         const faces = await new window.FaceDetector({ fastMode: true }).detect(state.bitmap);
         if (faces && faces.length) {
           const f = faces[0].boundingBox;
-          state.analysis.hasFace = true;
-          state.analysis.skinBox = { x0: f.x / state.imgW, y0: f.y / state.imgH, x1: (f.x + f.width) / state.imgW, y1: (f.y + f.height) / state.imgH };
-          state.analysis.skinCenter = { x: (f.x + f.width / 2) / state.imgW, y: (f.y + f.height / 2) / state.imgH };
+          const a = state.analysis;
+          const face = { x0: f.x / state.imgW, y0: f.y / state.imgH, x1: (f.x + f.width) / state.imgW, y1: (f.y + f.height) / state.imgH };
+          a.hasFace = true;
+          a.faceBox = face;
+          a.skinBox = face;
+          a.skinCenter = { x: (f.x + f.width / 2) / state.imgW, y: (f.y + f.height / 2) / state.imgH };
+          // sync head/person estimates with the real face: leaving the heuristic
+          // headBox in place anchored crops on a skin-colored wall (v6 defect)
+          const fh = face.y1 - face.y0, fw = face.x1 - face.x0;
+          a.headBox = { x0: Math.max(0, face.x0 - fw * 0.18), y0: Math.max(0, face.y0 - fh * 0.35),
+            x1: Math.min(1, face.x1 + fw * 0.18), y1: Math.min(1, face.y1 + fh * 0.15),
+            cx: a.skinCenter.x, cy: a.skinCenter.y };
+          a.personLikely = true;
+          if (!a.personBox || a.personBox.y0 > face.y0 + fh) {
+            a.personBox = { x0: Math.max(0, a.skinCenter.x - fw * 1.6), y0: a.headBox.y0,
+              x1: Math.min(1, a.skinCenter.x + fw * 1.6), y1: Math.min(1, face.y1 + fh * 4.2) };
+          } else {
+            a.personBox.y0 = Math.min(a.personBox.y0, a.headBox.y0);
+          }
+          a.subject = Object.assign({}, a.personBox,
+            { cx: (a.personBox.x0 + a.personBox.x1) / 2, cy: (a.personBox.y0 + a.personBox.y1) / 2 });
         }
       } catch (e) { /* heuristic fallback stays */ }
     }
     state.mainScene = state.analysis.mainScene;
     state.auxScenes = state.analysis.auxScenes.slice();
-    const rec = C.recommendRatio(state.analysis);
+    const rec = C.recommendRatio(state.analysis, state.imgW / state.imgH);
     state.ratioId = rec.id === 'original' ? 'original' : rec.id;
     const a = state.analysis;
     $('detectNote').textContent =
