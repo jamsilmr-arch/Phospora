@@ -257,7 +257,7 @@
     const gray = (meanR + meanG + meanB) / 3 || 1;
     return {
       w, h, subject, skinBox, skinCenter, hasFace, skinRatio, personLikely, personBox, headBox, protectedRegions,
-      faceBox: null, tallSubject, horizonSpan, totalMass: salSum, strongTotal,
+      faceBox: null, faceBoxes: [], subjectMask: null, modelInfo: null, tallSubject, horizonSpan, totalMass: salSum, strongTotal,
       saliencyCenter: { x: cx, y: cy },
       spreadX: salSum ? Math.sqrt(varX / salSum) : 0.25,
       spreadY: salSum ? Math.sqrt(varY / salSum) : 0.25,
@@ -442,7 +442,8 @@
     // faceCut must not use the global skinBox: skin-colored wall/stone pixels
     // span the whole frame, so every crop "cut the face", every candidate was
     // excluded, and the fallback promoted excluded crops into the top 3 (v6).
-    const faceCut = headCut || boxCut(crop, a.faceBox);
+    const faceCut = headCut || boxCut(crop, a.faceBox) ||
+      (a.faceBoxes || []).some(b => boxCut(crop, b));
     const posScore = clamp(30 * (1 - dist / 0.75) - (cutX + cutY) * 55, 0, 30);
     // rule fit
     let rule = 12;
@@ -568,7 +569,7 @@
         for (const dx of [-0.14, -0.09, -0.045, 0, 0.045, 0.09, 0.14])
           for (const dy of [-0.14, -0.09, -0.045, 0, 0.045, 0.09, 0.14])
             positions.push([baseX + dx, baseY + dy]);
-        const regs = [a.headBox, a.faceBox, a.personBox, a.tallSubject,
+        const regs = [a.headBox, a.faceBox, ...(a.faceBoxes || []), a.personBox, a.tallSubject,
           ...(a.protectedRegions || []).slice(0, 6), a.subject].filter(Boolean);
         // union of person + a subject at their feet (dog) so an anchor crop
         // exists that contains both, not just the person alone
@@ -809,28 +810,46 @@
     }
     expGain *= Math.pow(2, (P.exposureBias || 0) * t + d.exposure / 50);
     const wb = stats ? stats.wbGain : { r: 1, g: 1, b: 1 };
-    const toneDir = params.toneDir === 'warm' ? 0.32 : params.toneDir === 'cool' ? -0.32 : 0;
-    const temp = d.temperature / 100 + toneDir + (params.sceneTemp || 0);
+    // v8: "원본" preset and intensity 0 are truly uncorrected with default
+    // detail sliders: tone direction, scene temperature, mood sliders,
+    // reference match and anamorphic stay off. Explicit detail sliders
+    // (exposure, contrast, ...) still apply because the user moved them.
+    const moodOff = params.preset === 'original' || t === 0;
+    const toneDir = moodOff ? 0 : params.toneDir === 'warm' ? 0.32 : params.toneDir === 'cool' ? -0.32 : 0;
+    const temp = d.temperature / 100 + toneDir + (moodOff ? 0 : (params.sceneTemp || 0));
     const gainR = lerp(1, wb.r, wbNorm) * (1 + temp * 0.18);
     const gainG = lerp(1, wb.g, wbNorm);
     const gainB = lerp(1, wb.b, wbNorm) * (1 - temp * 0.18);
     const shT = P.shadowTint.map(v => lerp(1, v, t)), hiT = P.highTint.map(v => lerp(1, v, t));
     const midT = (P.midTint || [1, 1, 1]).map(v => lerp(1, v, t));
-    const subjAmt = clamp((d.subjectEmphasis || 0) / 100, 0, 1);
-    const skyAmt = clamp((d.sky || 0) / 100, 0, 1);
-    const lightAmt = clamp((d.lightBoost || 0) / 100, 0, 1);
+    const subjAmt = moodOff ? 0 : clamp((d.subjectEmphasis || 0) / 100, 0, 1);
+    const skyAmt = moodOff ? 0 : clamp((d.sky || 0) / 100, 0, 1);
+    const lightAmt = moodOff ? 0 : clamp((d.lightBoost || 0) / 100, 0, 1);
     const subj = params.subject || null;
-    const ref = params.reference || null;
+    const ref = moodOff ? null : (params.reference || null);
     const refStrength = ref ? clamp(ref.strength == null ? 0.65 : ref.strength, 0, 1) : 0;
     const dehaze = clamp(d.dehaze / 50, 0, 1) * 0.55; // cap disclosed
     const faceAmt = clamp(d.faceBrighten / 50, 0, 1) * 0.5;
     const hsl = params.hsl || {};
     const hslActive = HUE_SECTORS.some(s => hsl[s.id] && (hsl[s.id].sat || hsl[s.id].light));
-    const cxF = fullW / 2, cyF = fullH / 2, maxDist = Math.hypot(cxF, cyF) || 1;
+    // v8 coordinate unification: spatial effects are computed in crop-relative
+    // coordinates derived from source-normalized positions, so the preview
+    // (full frame, viewport = whole photo) and the saved crop (viewport =
+    // crop rect) place subject emphasis / vignette / sky / flare identically
+    // inside the crop. Anchors (subject, light, face boxes, mask) are given
+    // in source-normalized coordinates.
+    const cropR = params.crop || { x: 0, y: 0, w: 1, h: 1 };
+    const viewR = params.viewport || cropR;
+    const faceBoxes = params.faceBoxes || (params.headBox ? [params.headBox] : null);
+    const subjMask = params.subjectMask || null;
     for (let y = 0; y < h; y++) {
       const gy = globalY + y;
       for (let x = 0; x < w; x++) {
         const gx = globalX + x, i = (y * w + x) * 4;
+        const sx = viewR.x + ((gx + 0.5) / Math.max(1, fullW)) * viewR.w;
+        const sy = viewR.y + ((gy + 0.5) / Math.max(1, fullH)) * viewR.h;
+        const rx = (sx - cropR.x) / Math.max(0.001, cropR.w);
+        const ry = (sy - cropR.y) / Math.max(0.001, cropR.h);
         let r = data[i], g = data[i + 1], b = data[i + 2];
         const oR = r, oG = g, oB = b;
         const skinM = skinMaskValue(r, g, b); // from original color, before WB
@@ -887,10 +906,21 @@
             }
           }
         }
-        // backlit face brightening: skin mask only, feathered by soft mask value
-        if (faceAmt > 0 && skinM > 0) {
-          const k = 1 + faceAmt * skinM * clamp(1 - lum / 300, 0.25, 1);
-          r *= k; g *= k; b *= k;
+        // backlit face brightening: skin mask AND inside a face/head box
+        // (v8). Skin-colored hands, neck, wood or wall outside the box are
+        // untouched. Feathered at the box edge; exactly 0 outside.
+        if (faceAmt > 0 && skinM > 0 && faceBoxes && faceBoxes.length) {
+          let boxM = 0;
+          for (const fb of faceBoxes) {
+            if (sx >= fb.x0 && sx <= fb.x1 && sy >= fb.y0 && sy <= fb.y1) {
+              const edgeDist = Math.min(sx - fb.x0, fb.x1 - sx, sy - fb.y0, fb.y1 - sy);
+              boxM = Math.max(boxM, clamp(edgeDist / 0.02, 0, 1));
+            }
+          }
+          if (boxM > 0) {
+            const k = 1 + faceAmt * skinM * boxM * clamp(1 - lum / 300, 0.25, 1);
+            r *= k; g *= k; b *= k;
+          }
         }
         // skin tone matched to background (matepostit rule 2)
         if (skinM > 0 && params.bgColor && params.skinColor && params.preset !== 'original' && !P.mono) {
@@ -900,10 +930,21 @@
           r *= 1 + shift; b *= 1 - shift;
         }
         // subject emphasis (Gilsu feature 1 + matepostit rule 1: subject warm, surround cool+dark)
-        if (subjAmt > 0 && subj) {
-          const nx = gx / Math.max(1, fullW), ny = gy / Math.max(1, fullH);
-          const ex = (nx - subj.cx) / Math.max(0.08, subj.rx), ey = (ny - subj.cy) / Math.max(0.08, subj.ry);
-          const m = Math.exp(-(ex * ex + ey * ey) * 0.9);
+        if (subjAmt > 0 && (subj || subjMask)) {
+          let m;
+          if (subjMask) {
+            // U2Net subject mask sampled in source coordinates: identical
+            // placement in preview and saved crop.
+            const mx = clamp(Math.floor(sx * subjMask.w), 0, subjMask.w - 1);
+            const my = clamp(Math.floor(sy * subjMask.h), 0, subjMask.h - 1);
+            m = subjMask.data[my * subjMask.w + mx] / 255;
+          } else {
+            const scx = (subj.cx - cropR.x) / Math.max(0.001, cropR.w);
+            const scy = (subj.cy - cropR.y) / Math.max(0.001, cropR.h);
+            const ex = (rx - scx) / Math.max(0.08, subj.rx / Math.max(0.001, cropR.w));
+            const ey = (ry - scy) / Math.max(0.08, subj.ry / Math.max(0.001, cropR.h));
+            m = Math.exp(-(ex * ex + ey * ey) * 0.9);
+          }
           const dark = 1 - subjAmt * 0.3 * (1 - m);
           r *= dark * (1 + subjAmt * 0.07 * m - subjAmt * 0.05 * (1 - m));
           g *= dark;
@@ -911,7 +952,7 @@
         }
         // sky only (Gilsu feature 3)
         if (skyAmt > 0) {
-          const sm = skyMaskValue(oR, oG, oB, gy / Math.max(1, fullH));
+          const sm = skyMaskValue(oR, oG, oB, sy);
           if (sm > 0) {
             const k = skyAmt * sm;
             const l2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -941,18 +982,19 @@
           const pivot = (ref.p50 || 128);
           r = pivot + (r - pivot) * cs; g = pivot + (g - pivot) * cs; b = pivot + (b - pivot) * cs;
         }
-        // vignette (full-image coordinates)
+        // vignette centered on the crop (crop-relative coordinates, v8)
         if (vig > 0) {
-          const dist = Math.hypot(gx - cxF, gy - cyF) / maxDist;
+          const dist = Math.hypot(rx - 0.5, ry - 0.5) / Math.SQRT1_2;
           const f = 1 - vig * Math.pow(clamp((dist - 0.42) / 0.58, 0, 1), 1.7);
           r *= f; g *= f; b *= f;
         }
         // anamorphic flare + elliptical glow (approximation around bright light source)
-        if (params.anamorphic && params.light) {
-          const lx = params.light.x * fullW, ly = params.light.y * fullH;
-          const dy = (gy - ly) / (fullH * 0.012 + 2);
-          const streak = Math.exp(-dy * dy) * Math.exp(-Math.abs(gx - lx) / (fullW * 0.34)) * params.light.strength;
-          const ex = (gx - lx) / (fullW * 0.16 + 2), ey = (gy - ly) / (fullH * 0.055 + 2);
+        if (params.anamorphic && !moodOff && params.light) {
+          const lx = (params.light.x - cropR.x) / Math.max(0.001, cropR.w);
+          const ly = (params.light.y - cropR.y) / Math.max(0.001, cropR.h);
+          const dy = (ry - ly) / 0.012;
+          const streak = Math.exp(-dy * dy) * Math.exp(-Math.abs(rx - lx) / 0.34) * params.light.strength;
+          const ex = (rx - lx) / 0.16, ey = (ry - ly) / 0.055;
           const glow = Math.exp(-(ex * ex + ey * ey)) * params.light.strength * 0.5;
           const add = (streak * 0.55 + glow) * 120;
           r += add * 0.75; g += add * 0.92; b += add * 1.15; // blue-ish streak
@@ -993,6 +1035,126 @@
       }
     }
   }
+
+  /* ---------------- v8: histogram + model result integration ---------------- */
+  // histogram of an RGBA buffer, optionally restricted to a normalized rect.
+  // Used on the color-corrected preview so the bars and clipping text match
+  // what the user currently sees (v8 fix 6).
+  function histogramFrom(data, w, h, rect) {
+    const x0 = rect ? clamp(Math.floor(rect.x * w), 0, w) : 0;
+    const y0 = rect ? clamp(Math.floor(rect.y * h), 0, h) : 0;
+    const x1 = rect ? clamp(Math.ceil((rect.x + rect.w) * w), x0 + 1, w) : w;
+    const y1 = rect ? clamp(Math.ceil((rect.y + rect.h) * h), y0 + 1, h) : h;
+    const bins = new Array(32).fill(0);
+    let clipHigh = 0, clipLow = 0, n = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = (y * w + x) * 4;
+      const L = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      bins[Math.min(31, Math.floor(L / 8))]++;
+      if (L >= 250) clipHigh++;
+      if (L <= 5) clipLow++;
+      n++;
+    }
+    const max = Math.max(1, ...bins);
+    return { bins: bins.map(v => v / max), clipHigh: n ? clipHigh / n : 0, clipLow: n ? clipLow / n : 0 };
+  }
+  // regions from a subject mask (Float32Array/Uint8Array 0..1 or 0..255)
+  function maskRegions(mask, mw, mh, threshold) {
+    const thr = threshold == null ? 0.5 : threshold;
+    const scale = mask instanceof Uint8Array || mask instanceof Uint8ClampedArray ? 1 / 255 : 1;
+    const val = i => mask[i] * scale;
+    let total = 0, cover = 0;
+    for (let i = 0; i < mw * mh; i++) { total += val(i); if (val(i) > thr) cover++; }
+    const comps = components(mw, mh, i => val(i) > thr, i => val(i));
+    const regions = comps
+      .map(c => ({ x0: c.x0, y0: c.y0, x1: Math.min(1, c.x1 + 1 / mw), y1: Math.min(1, c.y1 + 1 / mh),
+        cx: c.cx, cy: c.cy, massShare: total ? c.mass / total : 0, count: c.count, fromMask: true }))
+      .filter(c => c.massShare >= 0.03 && c.count >= 8)
+      .sort((a2, b2) => b2.massShare - a2.massShare).slice(0, 6);
+    return { regions, coverage: mw * mh ? cover / (mw * mh) : 0, totalMass: total };
+  }
+  function iou(a2, b2) {
+    const ox = Math.max(0, Math.min(a2.x1, b2.x1) - Math.max(a2.x0, b2.x0));
+    const oy = Math.max(0, Math.min(a2.y1, b2.y1) - Math.max(a2.y0, b2.y0));
+    const inter = ox * oy;
+    const union = (a2.x1 - a2.x0) * (a2.y1 - a2.y0) + (b2.x1 - b2.x0) * (b2.y1 - b2.y0) - inter;
+    return union > 0 ? inter / union : 0;
+  }
+  // Fold a U2Net subject mask into an analysis: protected regions (statue,
+  // dog, product), boundary-sever mass, tall subject, subject box, and the
+  // mask itself for subject-emphasis color. Returns true when applied.
+  function applySubjectMask(a, mask, mw, mh) {
+    const found = maskRegions(mask, mw, mh, 0.5);
+    const coverage = found.coverage;
+    // a mask covering almost everything or almost nothing is not a subject
+    if (!found.regions.length || coverage < 0.008 || coverage > 0.88) return false;
+    // frame-filling regions (mountain range, facade) cannot be protected:
+    // every crop cuts them, so they only add unavoidable penalties. They
+    // still feed subject-emphasis color via the stored mask below.
+    const regions = found.regions.filter(r =>
+      (r.x1 - r.x0) * (r.y1 - r.y0) <= 0.38 && (r.x1 - r.x0) <= 0.9);
+    const scale = mask instanceof Uint8Array || mask instanceof Uint8ClampedArray ? 1 / 255 : 1;
+    // resample mask onto the analysis grid and merge into strong mass so
+    // boundary sever sees the real subject contour, not just saliency
+    const W = a.w, H = a.h;
+    let strongTotal = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const mx = Math.min(mw - 1, Math.floor(x / W * mw));
+      const my = Math.min(mh - 1, Math.floor(y / H * mh));
+      const mv = mask[my * mw + mx] * scale;
+      a.strongSal[y * W + x] = Math.max(a.strongSal[y * W + x], mv * 1.6);
+      strongTotal += a.strongSal[y * W + x];
+    }
+    a.strongTotal = strongTotal;
+    delete a._intStrong; delete a._int;
+    const merged = regions.slice();
+    for (const reg of a.protectedRegions || [])
+      if (!merged.some(m => iou(m, reg) > 0.45)) merged.push(reg);
+    a.protectedRegions = merged.sort((x, y) => y.massShare - x.massShare).slice(0, 6);
+    const tallOf = reg => reg && (reg.y1 - reg.y0) >= 0.5 &&
+      (reg.y1 - reg.y0) > (reg.x1 - reg.x0) * (a.w / a.h) * 0.9;
+    a.tallSubject = a.protectedRegions.find(tallOf) || a.tallSubject ||
+      (tallOf(a.personBox) ? a.personBox : null);
+    if (!a.personBox && regions.length) {
+      const main = regions[0];
+      a.subject = { x0: main.x0, y0: main.y0, x1: main.x1, y1: main.y1, cx: main.cx, cy: main.cy };
+    }
+    // stored mask for color subject emphasis (0..255 bytes)
+    const bytes = new Uint8ClampedArray(mw * mh);
+    for (let i = 0; i < mw * mh; i++) bytes[i] = clamp(mask[i] * scale, 0, 1) * 255;
+    a.subjectMask = { data: bytes, w: mw, h: mh };
+    a.maskCoverage = coverage;
+    return true;
+  }
+  // Fold detected face boxes (MediaPipe / FaceDetector) into an analysis.
+  // All faces are protected; the largest drives head/person estimates.
+  function applyFaceBoxes(a, boxes) {
+    const valid = (boxes || []).filter(b => b && b.x1 > b.x0 && b.y1 > b.y0 &&
+      b.x0 >= -0.05 && b.y0 >= -0.05 && b.x1 <= 1.05 && b.y1 <= 1.05)
+      .map(b => ({ x0: clamp(b.x0, 0, 1), y0: clamp(b.y0, 0, 1), x1: clamp(b.x1, 0, 1), y1: clamp(b.y1, 0, 1) }))
+      .sort((x, y) => (y.x1 - y.x0) * (y.y1 - y.y0) - (x.x1 - x.x0) * (x.y1 - x.y0));
+    if (!valid.length) return false;
+    a.faceBoxes = valid;
+    a.faceBox = valid[0];
+    a.hasFace = true;
+    a.personLikely = true;
+    const f = valid[0], fw = f.x1 - f.x0, fh = f.y1 - f.y0;
+    const fcx = (f.x0 + f.x1) / 2, fcy = (f.y0 + f.y1) / 2;
+    a.skinCenter = { x: fcx, y: fcy };
+    a.headBox = { x0: clamp(f.x0 - fw * 0.18, 0, 1), y0: clamp(f.y0 - fh * 0.35, 0, 1),
+      x1: clamp(f.x1 + fw * 0.18, 0, 1), y1: clamp(f.y1 + fh * 0.15, 0, 1), cx: fcx, cy: fcy };
+    if (!a.personBox || a.personBox.y0 > f.y0 + fh || Math.abs((a.personBox.x0 + a.personBox.x1) / 2 - fcx) > 0.3) {
+      a.personBox = { x0: clamp(fcx - fw * 1.6, 0, 1), y0: a.headBox.y0,
+        x1: clamp(fcx + fw * 1.6, 0, 1), y1: clamp(f.y1 + fh * 4.2, 0, 1) };
+    } else {
+      a.personBox.y0 = Math.min(a.personBox.y0, a.headBox.y0);
+    }
+    a.subject = Object.assign({}, a.personBox,
+      { cx: (a.personBox.x0 + a.personBox.x1) / 2, cy: (a.personBox.y0 + a.personBox.y1) / 2 });
+    a.gazeDir = Math.sign(a.saliencyCenter.x - fcx) || 1;
+    if (a.mainScene !== 'portrait' && !a.auxScenes.includes('portrait')) a.auxScenes.push('portrait');
+    return true;
+  }
   const UNSUPPORTED = ['dng', 'cr2', 'cr3', 'nef', 'arw', 'orf', 'rw2', 'heic', 'heif'];
   function fileKind(name) {
     const ext = (name.split('.').pop() || '').toLowerCase();
@@ -1007,5 +1169,6 @@
     CUT_PENALTY, boxCut, boxInside, severSeverity, marginPenalty, boundarySever, wideSpread,
     PRESETS, DETAIL_DEFAULTS, HUE_SECTORS, applyColor, sharpen, soften, fileKind, hashNoise,
     PIPELINE_ORDER, HSL_CAP, isSky, skyMaskValue, sceneTempOffset, recommendPreset, analyzeReference,
+    buildReason, histogramFrom, maskRegions, applySubjectMask, applyFaceBoxes, iou,
   };
 });

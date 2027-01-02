@@ -1,14 +1,29 @@
-const CACHE = 'phospora-v7';
-const ASSETS = ['./', 'index.html', 'styles.css?v=7', 'core.js?v=7', 'app.js?v=7', 'manifest.webmanifest', 'icon.svg?v=7'];
+const CACHE = 'phospora-v8';
+const MODEL_CACHE = 'phospora-models';
+const ASSETS = ['./', 'index.html', 'styles.css?v=8', 'core.js?v=8', 'models.js?v=8', 'app.js?v=8', 'manifest.webmanifest', 'icon.svg?v=8'];
+// pinned model/runtime CDNs: cache-first so the ~11MB first download happens once
+const MODEL_HOSTS = ['cdn.jsdelivr.net', 'storage.googleapis.com', 'huggingface.co', 'cdn-lfs.huggingface.co', 'cas-bridge.xethub.hf.co'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(
+    keys.filter(k => k !== CACHE && k !== MODEL_CACHE).map(k => caches.delete(k))
+  )).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (url.pathname.endsWith('version.json')) return; // always network
+  if (e.request.method === 'GET' && MODEL_HOSTS.includes(url.hostname)) {
+    e.respondWith(
+      caches.open(MODEL_CACHE).then(cache => cache.match(e.request).then(hit => hit ||
+        fetch(e.request).then(res => {
+          if (res.ok) cache.put(e.request, res.clone());
+          return res;
+        })))
+    );
+    return;
+  }
   e.respondWith(
     caches.match(e.request, { ignoreSearch: false }).then(hit => hit || fetch(e.request).then(res => {
       const copy = res.clone();

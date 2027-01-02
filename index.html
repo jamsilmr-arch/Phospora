@@ -6,9 +6,9 @@
 <meta name="theme-color" content="#FAF6EF">
 <title>포스포라 Phospora — 구도·시네마틱 보정</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon.svg?v=7" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icon.svg?v=7">
-<link rel="stylesheet" href="styles.css?v=7">
+<link rel="icon" href="icon.svg?v=8" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg?v=8">
+<link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
 <header class="head">
@@ -17,7 +17,7 @@
     <div class="sub">포스포라 · 구도 · 시네마틱 보정</div>
   </div>
   <div class="head-right">
-    <span class="ver" id="versionBadge">v7</span>
+    <span class="ver" id="versionBadge">v8</span>
     <button class="ghost-btn" id="reselectBtn" type="button" hidden>사진 다시 선택</button>
   </div>
 </header>
@@ -26,7 +26,7 @@
   <section id="emptyState" class="empty">
     <div class="empty-mark">◐</div>
     <h1>사진 한 장으로 구도와 영화 톤을</h1>
-    <p>구도 후보 7종을 채점해 추천하고, 영화 같은 색감으로 보정해 원본 해상도로 저장합니다.<br>사진은 기기 안에서만 처리되며 업로드되지 않습니다.</p>
+    <p>구도 후보 9종을 채점해 추천하고, 영화 같은 색감으로 보정해 원본 해상도로 저장합니다.<br>사진은 기기 안에서만 처리되며 업로드되지 않습니다.</p>
     <button class="primary-btn" id="pickBtn" type="button">사진 선택</button>
     <button class="ghost-btn wide" id="sampleBtn" type="button">샘플 사진으로 시작</button>
     <p class="fine">JPG · PNG · WebP 지원. RAW·HEIC는 변환 안내를 표시합니다.</p>
@@ -164,11 +164,12 @@
   </section>
 </main>
 
-<footer class="foot">Phospora <span id="footVersion">v7</span> · 사진은 기기 안에서만 처리됩니다</footer>
+<footer class="foot">Phospora <span id="footVersion">v8</span> · 사진은 기기 안에서만 처리됩니다<br>정밀 분석: MediaPipe(Apache-2.0) · U²-Net(Apache-2.0) · ONNX Runtime(MIT), 모델은 처음 한 번만 내려받습니다</footer>
 <input type="file" id="refInput" hidden accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
 <input type="file" id="fileInput" hidden
   accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp,.dng,.cr2,.cr3,.nef,.arw,.orf,.rw2,.heic,.heif">
-<script src="core.js?v=7"></script>
-<script src="app.js?v=7"></script>
+<script src="core.js?v=8"></script>
+<script src="models.js?v=8"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>
