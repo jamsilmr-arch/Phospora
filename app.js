@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const C = window.PhosporaCore;
-  const APP_VERSION = 'v4';
+  const APP_VERSION = 'v5';
   const $ = id => document.getElementById(id);
   const SCENE_LABEL = { portrait: '인물', landscape: '풍경', food: '음식·사물', architecture: '건축·거리', etc: '기타' };
   const DETAIL_UI = [
@@ -153,9 +153,13 @@
     document.querySelectorAll('.cand').forEach(el => el.classList.toggle('on', el.dataset.id === id));
   }
   function thumbFor(crop) {
-    const cv = document.createElement('canvas'); cv.width = 160; cv.height = 104;
+    // canvas aspect matches the crop aspect; CSS contain shows the whole crop.
+    // (Fixed 160x104 + object-fit:cover used to cut head/feet in thumbnails.)
+    const ratio = (crop.w * state.imgW) / Math.max(1, crop.h * state.imgH);
+    const cv = document.createElement('canvas');
+    cv.width = 192; cv.height = Math.max(36, Math.min(192, Math.round(192 / ratio)));
     const ctx = cv.getContext('2d');
-    drawTransformed(ctx, 160, 104, { x: crop.x * state.imgW, y: crop.y * state.imgH, w: crop.w * state.imgW, h: crop.h * state.imgH });
+    drawTransformed(ctx, cv.width, cv.height, { x: crop.x * state.imgW, y: crop.y * state.imgH, w: crop.w * state.imgW, h: crop.h * state.imgH });
     return cv;
   }
   function candCard(cand) {
@@ -166,14 +170,14 @@
     const t = document.createElement('div'); t.className = 't'; t.textContent = cand.name;
     const s = document.createElement('div'); s.className = 's'; s.textContent = cand.score + '점';
     btn.append(t, s);
-    btn.title = cand.excluded ? '얼굴이 잘려 추천에서 제외됨' : cand.reason;
+    btn.title = cand.excluded ? '머리나 주제가 잘려 추천에서 제외됨' : cand.reason;
     btn.addEventListener('click', () => { selectCandidate(cand.id, true); markUnsaved(); });
     return btn;
   }
   function renderCandidates() {
     const row = $('candRow'), all = $('candAll');
     row.innerHTML = ''; all.innerHTML = '';
-    state.candidates.slice(0, 3).forEach(c => row.appendChild(candCard(c)));
+    C.recommended(state.candidates).forEach(c => row.appendChild(candCard(c)));
     state.candidates.forEach(c => all.appendChild(candCard(c)));
     all.hidden = !state.showAll;
     $('allCandBtn').textContent = state.showAll ? '모든 구도 접기 ▴' : '모든 구도 보기 · ' + state.candidates.length + '종 전체 ▾';
@@ -332,11 +336,14 @@
     state.ratioId = rec.id === 'original' ? 'original' : rec.id;
     const a = state.analysis;
     $('detectNote').textContent =
-      (a.hasFace ? '얼굴 감지됨' : '얼굴이 감지되지 않아 피사체 분포 기준으로 분석했습니다') +
+      (a.hasFace ? '얼굴 감지됨'
+        : a.personLikely ? '인물로 보이는 영역을 감지해 머리·발이 잘리지 않게 채점했습니다'
+        : '얼굴이 감지되지 않아 주제 분포 기준으로 분석했습니다') +
       ' · 기울기 ' + a.tiltDeg.toFixed(1) + '°' +
       (a.mainScene === 'etc' ? ' · 장면 신뢰도가 낮아 공통 기준으로 채점합니다' : '');
     $('tiltLabel').textContent = '(' + a.tiltDeg.toFixed(1) + '°)';
-    $('faceNote').textContent = a.hasFace ? '얼굴 영역만 밝기를 올립니다. 피부 질감은 건드리지 않습니다.'
+    $('faceNote').textContent = (a.hasFace || a.personLikely)
+      ? '얼굴 영역만 밝기를 올립니다. 피부 질감은 건드리지 않습니다.'
       : '얼굴이 감지되지 않아 이 조정은 효과가 없습니다.';
     $('flareNote').hidden = !(state.anamorphic && !a.light);
     // keystone auto suggestion for architecture

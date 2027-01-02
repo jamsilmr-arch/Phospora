@@ -1,5 +1,5 @@
-const CACHE = 'phospora-v4';
-const ASSETS = ['./', 'index.html', 'styles.css?v=4', 'core.js?v=4', 'app.js?v=4', 'manifest.webmanifest', 'icon.svg'];
+const CACHE = 'phospora-v5';
+const ASSETS = ['./', 'index.html', 'styles.css?v=5', 'core.js?v=5', 'app.js?v=5', 'manifest.webmanifest', 'icon.svg'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
 });

@@ -22,6 +22,29 @@
     return clamp(1 - Math.abs(cr - 153) / 40, 0.25, 1); // soft value for feathering
   }
 
+  // connected components over a boolean mask; value(i) weights mass. Boxes normalized 0..1.
+  function components(w, h, active, value) {
+    const seen = new Uint8Array(w * h), out = [], stack = [];
+    for (let start = 0; start < w * h; start++) {
+      if (seen[start] || !active(start)) continue;
+      let count = 0, mass = 0, x0 = 1, y0 = 1, x1 = 0, y1 = 0, cx = 0, cy = 0;
+      stack.length = 0; stack.push(start); seen[start] = 1;
+      while (stack.length) {
+        const i = stack.pop(), x = i % w, y = (i / w) | 0, nx = x / w, ny = y / h;
+        count++; mass += value(i); cx += nx; cy += ny;
+        if (nx < x0) x0 = nx; if (nx > x1) x1 = nx; if (ny < y0) y0 = ny; if (ny > y1) y1 = ny;
+        if (x > 0 && !seen[i - 1] && active(i - 1)) { seen[i - 1] = 1; stack.push(i - 1); }
+        if (x < w - 1 && !seen[i + 1] && active(i + 1)) { seen[i + 1] = 1; stack.push(i + 1); }
+        if (y > 0 && !seen[i - w] && active(i - w)) { seen[i - w] = 1; stack.push(i - w); }
+        if (y < h - 1 && !seen[i + w] && active(i + w)) { seen[i + w] = 1; stack.push(i + w); }
+      }
+      out.push({ count, mass, x0, y0, x1, y1, cx: cx / count, cy: cy / count });
+    }
+    return out;
+  }
+  // subject-cut penalties (points, before 0.95 calibration). Disclosed in report.
+  const CUT_PENALTY = { head: 30, sever: 26, margin: 6, centerOutside: 14, excludeSever: 15 };
+
   // rgba: Uint8ClampedArray, w/h of analysis thumbnail. Coordinates normalized 0..1.
   function analyze(rgba, w, h) {
     const n = w * h;
@@ -93,10 +116,64 @@
     const hasFace = skinRatio > 0.012 && skinCount > 12;
     const skinBox = hasFace ? { x0: skx0, y0: sky0, x1: skx1, y1: sky1 } : null;
     const skinCenter = hasFace ? { x: skcx / skinCount, y: skcy / skinCount } : null;
-    // subject: skin cluster expanded when face-like, else saliency bbox
+    // person estimate from skin components: a small full-body figure has too little
+    // skin for hasFace, but face/arms/legs clusters aligned vertically still show.
+    // Wide skin-colored regions (deck, wall) are dropped by the width filter.
+    let personLikely = false, personBox = null, headBox = null;
+    const skinComps = components(w, h, i => skin[i] > 0, () => 1)
+      .filter(c => c.count >= 3 && (c.x1 - c.x0) < 0.45)
+      .sort((a2, b2) => b2.count - a2.count);
+    if (skinComps.length) {
+      const seed = skinComps[0];
+      const aligned = skinComps.filter(c => Math.abs(c.cx - seed.cx) < 0.24);
+      const cnt = aligned.reduce((a2, c) => a2 + c.count, 0);
+      const ux0 = Math.min(...aligned.map(c => c.x0)), ux1 = Math.max(...aligned.map(c => c.x1));
+      const uy0 = Math.min(...aligned.map(c => c.y0)), uy1 = Math.max(...aligned.map(c => c.y1));
+      const ucx = aligned.reduce((a2, c) => a2 + c.cx * c.count, 0) / cnt;
+      if ((cnt >= 14 && cnt / n > 0.001 && (uy1 - uy0) > 0.13) || hasFace) {
+        personLikely = true;
+        const pw = clamp(Math.max((ux1 - ux0) * 2.3, 0.09), 0.09, 0.6);
+        personBox = { x0: clamp(ucx - pw / 2, 0, 1), y0: clamp(uy0 - 0.045, 0, 1),
+          x1: clamp(ucx + pw / 2, 0, 1), y1: clamp(uy1 + 0.045, 0, 1) };
+        const topComps = aligned.filter(c => c.y0 <= uy0 + 0.04);
+        const hx0 = Math.min(...topComps.map(c => c.x0)), hx1 = Math.max(...topComps.map(c => c.x1));
+        const hy1 = Math.max(...topComps.map(c => c.y1));
+        const hcx = topComps.reduce((a2, c) => a2 + c.cx * c.count, 0) /
+          topComps.reduce((a2, c) => a2 + c.count, 0);
+        const hw = clamp(Math.max((hx1 - hx0) * 1.7, 0.055), 0.055, 0.45);
+        // face+hands skin can be one component; cap head height from head width
+        // (physical head w/h ~0.75) so headBox does not swallow the torso.
+        const headHCap = Math.max(0.07, (hx1 - hx0) * (w / h) / 0.75);
+        const headY1 = Math.min(hy1, uy0 + headHCap);
+        headBox = { x0: clamp(hcx - hw / 2, 0, 1), y0: clamp(uy0 - 0.05, 0, 1),
+          x1: clamp(hcx + hw / 2, 0, 1), y1: clamp(headY1 + 0.015, 0, 1), cx: hcx, cy: (uy0 + headY1) / 2 };
+      }
+    }
+    if (hasFace && !personBox) { // fallback: skin too diffuse for components
+      personLikely = true;
+      personBox = { x0: skx0, y0: clamp(sky0 - 0.045, 0, 1), x1: skx1, y1: clamp(sky1 + 0.045, 0, 1) };
+      headBox = Object.assign({}, personBox, { cx: skinCenter.x, cy: skinCenter.y });
+    }
+    // protected subject regions: strong-saliency components that are not background-sized.
+    // Cutting through one (person, dog, bike) is penalized in scoreCrop.
+    const strongThr = mean + sd * 1.35;
+    const strongComps = components(w, h, i => (sal[i] + skin[i] * 1.4) > strongThr,
+      i => sal[i] + skin[i] * 1.4);
+    const strongMass = strongComps.reduce((a2, c) => a2 + c.mass, 0) || 1;
+    const protectedRegions = strongComps
+      .map(c => ({ x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1, massShare: c.mass / strongMass, count: c.count }))
+      .filter(c => c.massShare >= 0.02 && c.count >= 8 &&
+        (c.x1 - c.x0) <= 0.52 && (c.x1 - c.x0) * (c.y1 - c.y0) <= 0.42)
+      .sort((a2, b2) => b2.massShare - a2.massShare).slice(0, 5);
+    // subject: person estimate first; skin expansion only for a compact face cluster
+    // (expanding a face+hands+legs skin span exploded the box and dragged cy down).
     let subject;
-    if (hasFace) {
-      const sw = Math.max(0.12, (skx1 - skx0) * 2.4), sh = Math.max(0.2, (sky1 - sky0) * 3.2);
+    if (personBox) {
+      subject = Object.assign({}, personBox,
+        { cx: (personBox.x0 + personBox.x1) / 2, cy: (personBox.y0 + personBox.y1) / 2 });
+    } else if (hasFace) {
+      const sw = clamp(Math.max(0.12, (skx1 - skx0) * 2.4), 0.12, 0.8);
+      const sh = clamp(Math.max(0.2, (sky1 - sky0) * 3.2), 0.2, 0.9);
       const scx = skinCenter.x, scy = clamp(skinCenter.y + sh * 0.18, 0, 1);
       subject = { x0: clamp(scx - sw / 2, 0, 1), y0: clamp(scy - sh / 2, 0, 1), x1: clamp(scx + sw / 2, 0, 1), y1: clamp(scy + sh / 2, 0, 1), cx: scx, cy: scy };
     } else {
@@ -126,6 +203,8 @@
       mainScene = ranked[0][0];
       auxScenes = ranked.slice(1).filter(([, v]) => v >= 0.34 && v >= ranked[0][1] * 0.55).map(([k]) => k);
     }
+    if (personLikely && mainScene !== 'portrait' && !auxScenes.includes('portrait'))
+      auxScenes.push('portrait');
     // exposure / white balance stats
     let acc = 0, p5 = 0, p50 = 128, p95 = 255, p99 = 255;
     for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc >= n * 0.05 && !p5) p5 = i; if (acc >= n * 0.5 && p50 === 128) p50 = i; if (acc >= n * 0.95 && p95 === 255) p95 = i; if (acc >= n * 0.99) { p99 = i; break; } }
@@ -136,14 +215,14 @@
     const meanL = sumL / n, meanR = sumR / n, meanG = sumG / n, meanB = sumB / n;
     const gray = (meanR + meanG + meanB) / 3 || 1;
     return {
-      w, h, subject, skinBox, skinCenter, hasFace, skinRatio,
+      w, h, subject, skinBox, skinCenter, hasFace, skinRatio, personLikely, personBox, headBox, protectedRegions,
       saliencyCenter: { x: cx, y: cy },
       spreadX: salSum ? Math.sqrt(varX / salSum) : 0.25,
       spreadY: salSum ? Math.sqrt(varY / salSum) : 0.25,
       massBalance: { lr: salSum ? (massR - massL) / salSum : 0, tb: salSum ? (massB - massT) / salSum : 0 },
       horizonY, horizonStrength, tiltDeg, vertRatio, centerMass,
       sceneScores, mainScene, auxScenes, sceneConfidence: confidence,
-      gazeDir: hasFace ? Math.sign(cx - skinCenter.x) || 1 : 0,
+      gazeDir: headBox ? Math.sign(cx - headBox.cx) || 1 : hasFace ? Math.sign(cx - skinCenter.x) || 1 : 0,
       light: brightCount > n * 0.0006 ? { x: brightX / brightCount, y: brightY / brightCount, strength: clamp(brightCount / n * 60, 0.15, 1) } : null,
       histogram,
       bgColor: bgCount ? { r: bgR / bgCount, g: bgG / bgCount, b: bgB / bgCount } : null,
@@ -214,6 +293,55 @@
     if (ratio >= imgAspect) { cw = 1; ch = imgAspect / ratio; } else { ch = 1; cw = ratio / imgAspect; }
     return { w: cw * scale, h: ch * scale };
   }
+  function boxCut(crop, box) {
+    return !!box && (crop.x > box.x0 + 0.008 || crop.y > box.y0 + 0.008 ||
+      crop.x + crop.w < box.x1 - 0.008 || crop.y + crop.h < box.y1 - 0.008);
+  }
+  function boxInside(crop, box, margin) {
+    margin = margin || 0;
+    return !!box && crop.x <= box.x0 - margin + 0.001 && crop.y <= box.y0 - margin + 0.001 &&
+      crop.x + crop.w >= box.x1 + margin - 0.001 && crop.y + crop.h >= box.y1 + margin - 0.001;
+  }
+  // 0 = region fully in or fully out; 1 = cut through the middle.
+  // A small excluded slice (feet just below the edge) still scores ~0.4.
+  function severSeverity(crop, reg) {
+    const ox = Math.max(0, Math.min(crop.x + crop.w, reg.x1) - Math.max(crop.x, reg.x0));
+    const oy = Math.max(0, Math.min(crop.y + crop.h, reg.y1) - Math.max(crop.y, reg.y0));
+    const area = Math.max(0.0001, (reg.x1 - reg.x0) * (reg.y1 - reg.y0));
+    const ov = (ox * oy) / area;
+    if (ov <= 0.02 || ov >= 0.985) return 0;
+    return Math.sqrt(clamp((Math.min(ov, 1 - ov) - 0.02) / 0.48, 0, 1));
+  }
+  // region inside but flush against a crop edge (feet/headroom) is penalized
+  function marginPenalty(crop, reg) {
+    if (!reg || !boxInside(crop, reg)) return 0;
+    const gaps = [
+      { g: reg.x0 - crop.x, edge: crop.x }, { g: crop.x + crop.w - reg.x1, edge: 1 - crop.x - crop.w },
+      { g: reg.y0 - crop.y, edge: crop.y }, { g: crop.y + crop.h - reg.y1, edge: 1 - crop.y - crop.h },
+    ];
+    let pen = 0;
+    for (const { g, edge } of gaps)
+      if (edge > 0.01 && g < 0.025) pen = Math.max(pen, CUT_PENALTY.margin * (1 - Math.max(0, g) / 0.025));
+    return pen;
+  }
+  function integralOf(a) {
+    if (a._int) return a._int;
+    const W = a.w, H = a.h, I = new Float64Array((W + 1) * (H + 1));
+    for (let y = 0; y < H; y++) {
+      let row = 0;
+      for (let x = 0; x < W; x++) {
+        row += a.sal[y * W + x] + a.skin[y * W + x] * 1.4;
+        I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + row;
+      }
+    }
+    a._int = I; return I;
+  }
+  function rectMass(a, x0, y0, x1, y1) {
+    const W = a.w, H = a.h, I = integralOf(a);
+    const cx0 = clamp(Math.floor(x0 * W), 0, W), cx1 = clamp(Math.ceil(x1 * W), 0, W);
+    const cy0 = clamp(Math.floor(y0 * H), 0, H), cy1 = clamp(Math.ceil(y1 * H), 0, H);
+    return I[cy1 * (W + 1) + cx1] - I[cy0 * (W + 1) + cx1] - I[cy1 * (W + 1) + cx0] + I[cy0 * (W + 1) + cx0];
+  }
   function scoreCrop(crop, type, a, ratioId, mainScene, auxScenes, opts) {
     opts = opts || {};
     const s = a.subject;
@@ -223,7 +351,8 @@
     // cut penalty: subject bbox outside crop
     const cutX = Math.max(0, crop.x - s.x0) + Math.max(0, s.x1 - (crop.x + crop.w));
     const cutY = Math.max(0, crop.y - s.y0) + Math.max(0, s.y1 - (crop.y + crop.h));
-    const faceCut = a.skinBox ? (crop.x > a.skinBox.x0 + 0.01 || crop.y > a.skinBox.y0 + 0.01 || crop.x + crop.w < a.skinBox.x1 - 0.01 || crop.y + crop.h < a.skinBox.y1 - 0.01) : false;
+    const headCut = boxCut(crop, a.headBox);
+    const faceCut = headCut || boxCut(crop, a.skinBox);
     const posScore = clamp(30 * (1 - dist / 0.75) - (cutX + cutY) * 55, 0, 30);
     // rule fit
     let rule = 12;
@@ -250,28 +379,49 @@
     else if (type === 'gaze') rule = 25 * clamp((a.gazeDir > 0 ? (1 - scx) : scx) * 1.25, 0, 1);
     else rule = 25 * clamp(1 - dist / 0.6, 0, 1); // thirds / golden
     rule = clamp(rule + ratioFitBonus(type, ratioId), 0, 25);
-    // balance: saliency mass inside crop, left/right + top/bottom
-    let mL = 0, mR = 0, mT = 0, mB = 0, edge = 0, tot = 0;
-    const aw = a.w, ah = a.h, band = 0.045;
-    for (let y = 0; y < ah; y += 2) for (let x = 0; x < aw; x += 2) {
-      const nx = x / aw, ny = y / ah;
-      if (nx < crop.x || nx > crop.x + crop.w || ny < crop.y || ny > crop.y + crop.h) continue;
-      const v = a.sal[y * aw + x] + a.skin[y * aw + x] * 1.4;
-      tot += v;
-      if (nx < crop.x + crop.w / 2) mL += v; else mR += v;
-      if (ny < crop.y + crop.h / 2) mT += v; else mB += v;
-      if (nx - crop.x < band || crop.x + crop.w - nx < band || ny - crop.y < band || crop.y + crop.h - ny < band) edge += v;
-    }
+    // balance: subject mass inside crop, left/right + top/bottom (integral image)
+    const band = 0.045;
+    const tot = rectMass(a, crop.x, crop.y, crop.x + crop.w, crop.y + crop.h);
+    const mL = rectMass(a, crop.x, crop.y, crop.x + crop.w / 2, crop.y + crop.h);
+    const mR = tot - mL;
+    const mT = rectMass(a, crop.x, crop.y, crop.x + crop.w, crop.y + crop.h / 2);
+    const mB = tot - mT;
+    const inner = rectMass(a, crop.x + band, crop.y + band, crop.x + crop.w - band, crop.y + crop.h - band);
+    const edge = Math.max(0, tot - inner);
     const bal = tot ? 1 - (Math.abs(mL - mR) + Math.abs(mT - mB)) / (2 * tot) : 0.5;
     const balanceScore = clamp(15 * (type === 'negative' || type === 'gaze' ? 0.55 + bal * 0.45 : bal), 0, 15);
     const horizonScore = clamp(10 - Math.abs(a.tiltDeg) * (opts.horizonFix ? 0.12 : 0.85), 2, 10);
     const resScore = clamp(10 * Math.pow(crop.w * crop.h, 0.55) * (opts.rotationShrink || 1), 0, 10);
     const edgeScore = clamp(10 * (1 - (tot ? edge / tot : 0) * 2.6) - (faceCut ? 6 : 0), 0, 10);
     const adj = sceneAdjustment(type, mainScene, auxScenes);
-    const total = clamp((posScore + rule + balanceScore + horizonScore + resScore + edgeScore + adj) * 0.95, 0, 98);
+    // subject completeness: cutting through the person / a protected region, a head
+    // cut, a flush edge, or the person center outside the crop all cost real points.
+    const typeFactor = type === 'closeup' ? 0.25 : type === 'closeupContext' ? 0.5 : 1;
+    // if the region cannot fit in this crop size at all (full body in a wide ratio
+    // on a portrait photo), severing is unavoidable: quarter penalty, no exclusion.
+    const severFor = reg => {
+      const fitRatio = Math.max((reg.y1 - reg.y0) / crop.h, (reg.x1 - reg.x0) / crop.w);
+      const factor = fitRatio <= 1.02 ? 1 : fitRatio > 1.25 ? 0.25 : 0.6;
+      return severSeverity(crop, reg) * factor;
+    };
+    let sever = a.personBox ? severFor(a.personBox) : 0;
+    for (const reg of a.protectedRegions || [])
+      sever = Math.max(sever, severFor(reg) * clamp(reg.massShare * 6, 0.35, 1) * 0.9);
+    const severPenalty = CUT_PENALTY.sever * sever * typeFactor;
+    const headPenalty = headCut ? CUT_PENALTY.head : 0;
+    const marginPen = Math.max(marginPenalty(crop, a.personBox), marginPenalty(crop, a.headBox));
+    let centerPenalty = 0;
+    if (a.personBox) {
+      const pcx = (a.personBox.x0 + a.personBox.x1) / 2, pcy = (a.personBox.y0 + a.personBox.y1) / 2;
+      if (pcx < crop.x || pcx > crop.x + crop.w || pcy < crop.y || pcy > crop.y + crop.h)
+        centerPenalty = CUT_PENALTY.centerOutside * typeFactor;
+    }
+    const total = clamp((posScore + rule + balanceScore + horizonScore + resScore + edgeScore + adj
+      - severPenalty - headPenalty - marginPen - centerPenalty) * 0.95, 0, 98);
     return {
-      total: Math.round(total * 10) / 10, faceCut,
-      parts: { pos: posScore, rule, balance: balanceScore, horizon: horizonScore, resolution: resScore, edge: edgeScore, sceneAdj: adj },
+      total: Math.round(total * 10) / 10, faceCut, headCut, severPenalty,
+      parts: { pos: posScore, rule, balance: balanceScore, horizon: horizonScore, resolution: resScore, edge: edgeScore, sceneAdj: adj,
+        severPenalty, headPenalty, marginPenalty: marginPen, centerPenalty },
       subjFrac, dist,
     };
   }
@@ -279,7 +429,7 @@
     opts = opts || {};
     const ratioDef = RATIOS.find(r => r.id === ratioId) || RATIOS[0];
     const ratio = ratioDef.value || imgAspect;
-    const types = COMPOSITIONS.filter(c => c.id !== 'gaze' || a.hasFace);
+    const types = COMPOSITIONS.filter(c => c.id !== 'gaze' || a.hasFace || a.personLikely);
     const out = [];
     for (const c of types) {
       const t = targetFor(c.id, a);
@@ -288,58 +438,99 @@
       for (const scale of SCALES[c.id] || [0.9, 0.8, 0.7]) {
         const { w, h } = fitCrop(imgAspect, ratio, scale);
         if (w < 0.03 || h < 0.03) continue;
-        // anchor subject at target, then local search offsets
+        // anchor subject at target, then search offsets plus positions that keep
+        // the head / person / protected regions fully inside with a small margin.
+        // (Local offsets alone never reached the face in portrait+wide-ratio photos.)
         const baseX = clamp(a.subject.cx - t.x * w, 0, 1 - w);
         const baseY = clamp(a.subject.cy - t.y * h, 0, 1 - h);
-        for (const dx of [-0.09, -0.045, 0, 0.045, 0.09]) for (const dy of [-0.09, -0.045, 0, 0.045, 0.09]) {
-          const crop = { x: clamp(baseX + dx, 0, 1 - w), y: clamp(baseY + dy, 0, 1 - h), w, h };
+        const positions = [];
+        for (const dx of [-0.14, -0.09, -0.045, 0, 0.045, 0.09, 0.14])
+          for (const dy of [-0.14, -0.09, -0.045, 0, 0.045, 0.09, 0.14])
+            positions.push([baseX + dx, baseY + dy]);
+        const regs = [a.headBox, a.personBox, ...(a.protectedRegions || []).slice(0, 3), a.subject]
+          .filter(Boolean);
+        for (const reg of regs) {
+          const rcx = (reg.x0 + reg.x1) / 2, rcy = (reg.y0 + reg.y1) / 2;
+          positions.push(
+            [baseX, reg.y1 + 0.03 - h], [baseX, reg.y0 - 0.03],
+            [reg.x1 + 0.03 - w, baseY], [reg.x0 - 0.03, baseY],
+            [rcx - w / 2, rcy - h / 2], [baseX, rcy - h / 2], [rcx - w / 2, baseY],
+            [rcx - w / 2, reg.y1 + 0.03 - h], [rcx - w / 2, reg.y0 - 0.03]);
+        }
+        for (const [px, py] of positions) {
+          const crop = { x: clamp(px, 0, 1 - w), y: clamp(py, 0, 1 - h), w, h };
           const sc = scoreCrop(crop, c.id, a, ratioId, mainScene, auxScenes, opts);
           // scale preference per type nudges search toward intended framing
           const pref = -Math.abs(scale - t.scale) * 14;
-          const val = sc.total + pref;
+          // search must prefer a usable crop over an excluded one for the same type
+          const bad = sc.headCut || sc.severPenalty >= CUT_PENALTY.excludeSever;
+          const val = sc.total + pref - (bad ? 40 : 0);
           if (!best || val > best.val) best = { val, crop, score: sc };
         }
       }
       if (!best) continue;
-      const excluded = mainScene === 'portrait' && best.score.faceCut;
+      // head cut or severe subject cut: excluded from recommendations in any scene
+      const excluded = best.score.headCut ||
+        (mainScene === 'portrait' && best.score.faceCut) ||
+        best.score.severPenalty >= CUT_PENALTY.excludeSever;
       out.push({
         id: c.id, name: c.name, crop: best.crop,
         score: Math.round(best.score.total), parts: best.score.parts,
-        faceCut: best.score.faceCut, excluded,
-        reason: buildReason(c.id, best.score, a, ratioId),
+        faceCut: best.score.faceCut, headCut: best.score.headCut,
+        severPenalty: best.score.severPenalty, excluded,
+        reason: buildReason(c.id, best.score, a, ratioId, best.crop),
       });
     }
     out.sort((x, y) => (x.excluded === y.excluded ? y.score - x.score : x.excluded ? 1 : -1));
     return out;
   }
+  // top recommendations: excluded (head/subject cut) candidates never fill the top 3
+  // while a usable candidate exists; only if everything is excluded do they show.
+  function recommended(cands) {
+    const usable = cands.filter(c => !c.excluded);
+    return (usable.length ? usable : cands).slice(0, 3);
+  }
   function ratioReason(a, ratioId) {
     const subjH = a.subject.y1 - a.subject.y0, subjW = a.subject.x1 - a.subject.x0;
     if ((ratioId === '1.85:1' || ratioId === '4:5') && (subjH > subjW * 1.15 || a.hasFace))
       return '피사체가 세로로 커서 ' + ratioId + '에서 머리 위 공간이 확보됩니다.';
+    if (ratioId === '2.39:1' && a.personBox && (a.personBox.y1 - a.personBox.y0) > 0.42)
+      return '전신 인물이 있어 2.39:1에서는 머리나 발이 잘리기 쉽습니다.';
     if (ratioId === '2.39:1' && (a.spreadX > 0.21 || a.horizonStrength > 0.4))
-      return '살리언시가 좌우로 펼쳐져 있어 2.39:1에서 배경 맥락이 살아납니다.';
+      return '주제가 좌우로 펼쳐져 있어 2.39:1에서 배경 맥락이 살아납니다.';
     if (ratioId === '2.39:1' && subjH > subjW * 1.3)
       return '피사체가 세로로 커서 2.39:1에서는 위아래가 많이 잘립니다.';
     return null;
   }
   function recommendRatio(a) {
     const subjH = a.subject.y1 - a.subject.y0, subjW = a.subject.x1 - a.subject.x0;
+    if (a.personBox && (a.personBox.y1 - a.personBox.y0) > 0.38)
+      return { id: '1.85:1', reason: '전신 인물이 있어 세로 공간이 있는 1.85:1이 더 맞습니다.' };
     if (a.hasFace || subjH > subjW * 1.2) return { id: '1.85:1', reason: ratioReason(a, '1.85:1') };
     if (a.spreadX > 0.21 || a.horizonStrength > 0.4) return { id: '2.39:1', reason: ratioReason(a, '2.39:1') };
     return { id: 'original', reason: null };
   }
-  function buildReason(type, sc, a, ratioId) {
+  function buildReason(type, sc, a, ratioId, crop) {
     const bits = [];
     const name = (COMPOSITIONS.find(c => c.id === type) || {}).name || type;
+    // statements first that must match the actual crop contents
+    if (a.personBox && crop && ratioId !== 'original' &&
+        (a.personBox.y1 - a.personBox.y0) > crop.h * 0.98)
+      bits.push('전신이 ' + ratioId + ' 높이에 다 들어가지 않아 ' +
+        (ratioId === '1.85:1' ? '4:5나 원본 비율이' : '1.85:1이나 4:5가') + ' 더 맞습니다');
+    if (sc.headCut) bits.push('머리가 잘려 추천에서 제외됐습니다');
+    else if (crop && boxInside(crop, a.headBox)) bits.push('얼굴이 경계에 걸리지 않습니다');
+    if (crop && a.personBox && boxInside(crop, a.personBox, 0.012))
+      bits.push((a.personBox.y1 - a.personBox.y0) > 0.35
+        ? '머리부터 발끝까지 온전히 들어갑니다' : '인물이 온전히 들어갑니다');
+    else if (sc.severPenalty >= 8) bits.push('주제가 경계에서 잘려 감점됐습니다');
     if (sc.parts.pos >= 24) bits.push('피사체 위치가 ' + name + ' 기준에 가깝습니다');
-    if (a.hasFace && !sc.faceCut) bits.push('얼굴이 잘리지 않습니다');
     if (type === 'horizon' && a.horizonY != null && sc.parts.rule >= 16) bits.push('수평선이 1/3 지점에 놓입니다');
     if (sc.parts.balance >= 11) bits.push('여백 균형이 좋습니다');
     if (sc.parts.resolution >= 8.5) bits.push('해상도 손실이 적습니다');
-    if (sc.faceCut) bits.push('얼굴이 경계에 걸려 주의가 필요합니다');
     if (!bits.length) bits.push(name + ' 구도 기준에 가장 가깝습니다');
     const rr = ratioReason(a, ratioId);
-    if (rr) bits.push(rr.replace(/\.$/, ''));
+    if (rr && bits.length < 3) bits.push(rr.replace(/\.$/, ''));
     return bits.slice(0, 3).join(', ') + '.';
   }
   // inscribed crop shrink factor for rotation (deg) of a w x h crop
@@ -639,7 +830,8 @@
   return {
     clamp, lerp, isSkin, skinMaskValue, analyze,
     COMPOSITIONS, RATIOS, SCENE_ADJ, sceneAdjustment, ratioFitBonus,
-    scoreCrop, generateCandidates, ratioReason, recommendRatio, rotationShrink, fitCrop,
+    scoreCrop, generateCandidates, recommended, ratioReason, recommendRatio, rotationShrink, fitCrop,
+    CUT_PENALTY, boxCut, boxInside, severSeverity, marginPenalty,
     PRESETS, DETAIL_DEFAULTS, HUE_SECTORS, applyColor, sharpen, soften, fileKind, hashNoise,
     PIPELINE_ORDER, HSL_CAP, isSky, skyMaskValue, sceneTempOffset, recommendPreset, analyzeReference,
   };
