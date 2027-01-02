@@ -21,7 +21,7 @@ button{font:inherit;cursor:pointer}
   padding:15px;font-size:15px;font-weight:900}
 .primary-btn:disabled{opacity:.55}
 .empty{text-align:center;padding:44px 8px 20px}
-.empty-mark{font-size:52px;color:var(--red);line-height:1}
+.empty-mark{width:72px;height:72px;border-radius:16px;display:block;margin:0 auto}
 .empty h1{font-size:21px;margin:14px 0 8px}
 .empty p{font-size:13.5px;line-height:1.65;color:var(--muted);margin:0 0 20px}
 .empty .fine{margin-top:14px}

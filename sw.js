@@ -1,6 +1,6 @@
-const CACHE = 'phospora-v8';
+const CACHE = 'phospora-v9';
 const MODEL_CACHE = 'phospora-models';
-const ASSETS = ['./', 'index.html', 'styles.css?v=8', 'core.js?v=8', 'models.js?v=8', 'app.js?v=8', 'manifest.webmanifest', 'icon.svg?v=8'];
+const ASSETS = ['./', 'index.html', 'styles.css?v=9', 'core.js?v=9', 'models.js?v=9', 'app.js?v=9', 'manifest.webmanifest', 'icon.svg?v=9'];
 // pinned model/runtime CDNs: cache-first so the ~11MB first download happens once
 const MODEL_HOSTS = ['cdn.jsdelivr.net', 'storage.googleapis.com', 'huggingface.co', 'cdn-lfs.huggingface.co', 'cas-bridge.xethub.hf.co'];
 self.addEventListener('install', e => {
